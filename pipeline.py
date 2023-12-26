@@ -171,5 +171,50 @@ def run_training():
         torch.save(model.state_dict(), weights_path)
 
 
+def generate_translation(model, src_tokens, src_tok, tgt_tok, max_len, device):
+    model.eval()
+    src_mask = (src_tokens != src_tok.token_to_id("[PAD]")).unsqueeze(0).unsqueeze(1).to(device)
+    encoder_out = model.encode(src_tokens.to(device), src_mask)
+    
+    ys = torch.ones(1, 1, dtype=torch.long).fill_(tgt_tok.token_to_id("[SOS]")).to(device)
+    
+    for _ in range(max_len - 1):
+        tgt_mask = BilingualCorpus.causal_mask(ys.shape[1]).to(device)
+        
+        with torch.no_grad():
+            out = model.decode(ys, encoder_out, src_mask, tgt_mask)
+            probs = torch.softmax(model.proj(out[:, -1]), dim=-1)
+            next_token = torch.argmax(probs, dim=-1)
+        
+        if next_token.item() == tgt_tok.token_to_id("[EOS]"):
+            break
+        
+        ys = torch.cat([ys, next_token.unsqueeze(0).unsqueeze(0)], dim=1)
+    
+    return ys[0]
+
+
+def validate_model(model, val_loader, device, tgt_vocab_size, tgt_tok, crit):
+    model.eval()
+    val_loss = 0
+    num_samples = 0
+    
+    with torch.no_grad():
+        for batch in val_loader:
+            src = batch["src"].to(device)
+            tgt = batch["tgt"].to(device)
+            label = batch["label"].to(device)
+            src_mask = batch["src_mask"].to(device)
+            tgt_mask = batch["tgt_mask"].to(device)
+            
+            out = model(src, tgt, src_mask, tgt_mask)
+            loss = crit(out.view(-1, tgt_vocab_size), label.view(-1))
+            
+            val_loss += loss.item() * src.shape[0]
+            num_samples += src.shape[0]
+    
+    return val_loss / num_samples
+
+
 if __name__ == "__main__":
     run_training()
